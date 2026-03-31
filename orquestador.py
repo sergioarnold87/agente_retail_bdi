@@ -1,87 +1,81 @@
 import boto3
 import json
+import os
 from datetime import datetime
+from dotenv import load_dotenv
 from loguru import logger
 from agente_bdi import InventoryBDIAgent
 from agente_precios import PricingAgentOODA
 
-s3 = boto3.client('s3', 
-    endpoint_url='http://localhost:9000', 
-    aws_access_key_id='minioadmin', 
-    aws_secret_access_key='minioadmin'
-)
+# 1. El Velo del Secreto: Cargar dimensiones del entorno
+load_dotenv()
 
-class RetailOrchestrator:
+class RetailHierophant:
     def __init__(self):
+        # El Consejo de Sabios
         self.inventory_agent = InventoryBDIAgent()
         self.pricing_agent = PricingAgentOODA()
-        self.last_stock = None
+        
+        # El Sello de Protección (Guardrail)
+        self.price_floor = 95.00
+        
+        # Conexión al Plano de la Memoria (MinIO)
+        self.s3 = boto3.client('s3', 
+            endpoint_url=os.getenv("MINIO_ENDPOINT"), 
+            aws_access_key_id=os.getenv("MINIO_ACCESS_KEY"), 
+            aws_secret_access_key=os.getenv("MINIO_SECRET_KEY")
+        )
+        self.bucket = os.getenv("MINIO_BUCKET")
 
-    def get_last_state(self):
-        """Recupera el último estado de stock conocido para calcular ventas"""
-        try:
-            obj = s3.get_object(Bucket='retail-data', Key='inventory_last_state.json')
-            return json.loads(obj['Body'].read())
-        except:
-            return None
-
-    def save_current_state(self, stock_dict):
-        """Guarda el stock actual para la comparación del próximo ciclo"""
-        s3.put_object(Bucket='retail-data', Key='inventory_last_state.json', Body=json.dumps(stock_dict))
-
-    def update_revenue(self, revenue):
-        """Fase Learn: Acumula las ganancias en MinIO"""
-        try:
-            try:
-                obj = s3.get_object(Bucket='retail-data', Key='ganancias.json')
-                total = json.loads(obj['Body'].read())["total_revenue"]
-            except:
-                total = 0.0
-            
-            total += revenue
-            s3.put_object(Bucket='retail-data', Key='ganancias.json', Body=json.dumps({"total_revenue": total}))
-            logger.success(f"💰 GANANCIA DEL CICLO: ${revenue:.2f} | TOTAL ACUMULADO: ${total:.2f}")
-        except Exception as e:
-            logger.error(f"Error al actualizar ganancias: {e}")
+    def critic_vote(self, real_p, shadow_p, stock):
+        """El Juicio: Equilibra el flujo y la escasez"""
+        if stock < 25:
+            # En escasez, la sabiduría dicta proteger el valor
+            chosen = max(real_p, shadow_p)
+            logger.warning(f"CRÍTICA: Escasez detectada ({stock}). Se elige protección de margen: ${chosen:.2f}")
+        else:
+            # En abundancia, la sabiduría dicta fomentar el movimiento
+            chosen = min(real_p, shadow_p)
+            logger.info(f"CRÍTICA: Abundancia detectada ({stock}). Se elige incentivo de flujo: ${chosen:.2f}")
+        return chosen
 
     def run_cycle(self):
-        logger.info("--- Iniciando Ciclo de Orquestación con Métricas ---")
+        logger.info("--- 🌌 Iniciando Ciclo del Agente de Retail V1.0 ---")
         
-        # 1. Percepción y Cálculo de Ventas Reales
-        last_state = self.get_last_state()
-        self.inventory_agent.perceive()
-        current_stock = self.inventory_agent.beliefs.get("product_a", 0)
-        
-        # Cargar precio para el cálculo
-        price_obj = s3.get_object(Bucket='retail-data', Key='price.json')
-        current_price = json.loads(price_obj['Body'].read())["product_a"]
-        self.pricing_agent.current_price = current_price
+        try:
+            # 2. Percepción: Sincronizar con la Realidad
+            self.inventory_agent.perceive()
+            stock_a = self.inventory_agent.beliefs.get("product_a", 0)
+            
+            price_obj = self.s3.get_object(Bucket=self.bucket, Key='price.json')
+            current_p = json.loads(price_obj['Body'].read())["product_a"]
+            self.pricing_agent.current_price = current_p
 
-        # Calcular ventas si tenemos un estado previo
-        if last_state:
-            prev_stock = last_state.get("product_a", current_stock)
-            units_sold = max(0, prev_stock - current_stock)
-            if units_sold > 0:
-                revenue = units_sold * current_price
-                self.update_revenue(revenue)
+            # 3. Razonamiento: Consultar los Oráculos (Real vs Shadow)
+            context = self.pricing_agent.observe(stock_a, 15)
+            self.pricing_agent.orient(context)
+            _, real_p = self.pricing_agent.decide()
+            shadow_p = self.pricing_agent.shadow_decide(stock_a)
 
-        # 2. Lógica de Inventario
-        self.inventory_agent.reason()
-        self.inventory_agent.act()
-        
-        # 3. Lógica de Precios (OODA)
-        velocity = 15 
-        context = self.pricing_agent.observe(current_stock, velocity)
-        self.pricing_agent.orient(context)
-        action, new_price = self.pricing_agent.decide()
-        self.pricing_agent.act(action, new_price)
-        
-        # 4. Persistencia Final
-        s3.put_object(Bucket='retail-data', Key='price.json', Body=json.dumps({"product_a": new_price}))
-        self.save_current_state(self.inventory_agent.beliefs)
-        
-        logger.info("--- Ciclo Completado ---")
+            # 4. Decisión: El Voto del Jerofante
+            final_p = self.critic_vote(real_p, shadow_p, stock_a)
+
+            # 5. Acción: Aplicar Sello de Seguridad Final
+            if final_p < self.price_floor:
+                logger.error(f"PENTAGRAMA: Precio ${final_p:.2f} bloqueado por el Suelo Sagrado (${self.price_floor:.2f})")
+                final_p = self.price_floor
+
+            self.pricing_agent.act("CHOSEN_BY_CRITIC", final_p)
+            self.inventory_agent.reason()
+            self.inventory_agent.act()
+
+            # 6. Persistencia: Grabar en los Registros Akáshicos
+            self.s3.put_object(Bucket=self.bucket, Key='price.json', Body=json.dumps({"product_a": final_p}))
+            logger.success(f"--- 📜 Ciclo Completado: Realidad Sincronizada a ${final_p:.2f} ---")
+
+        except Exception as e:
+            logger.critical(f"CAOS DETECTADO: El ritual ha fallado debido a: {e}")
 
 if __name__ == "__main__":
-    orchestrator = RetailOrchestrator()
+    orchestrator = RetailHierophant()
     orchestrator.run_cycle()

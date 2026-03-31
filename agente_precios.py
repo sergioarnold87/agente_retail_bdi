@@ -4,6 +4,7 @@ class PricingAgentOODA:
     def __init__(self, initial_price=100.0):
         self.state = "STABLE"
         self.current_price = initial_price
+        self.cost_base = 80.0  # Costo de reposición sagrado
 
     def observe(self, stock_level, sales_velocity):
         return {"stock": stock_level, "velocity": sales_velocity}
@@ -18,6 +19,7 @@ class PricingAgentOODA:
         return self.state
 
     def decide(self):
+        """Lógica de producción (Actual)"""
         if self.state == "HIGH_DEMAND_SCARCITY":
             action, new_price = "UP", self.current_price * 1.10
         elif self.state == "LOW_TRACTION":
@@ -26,6 +28,11 @@ class PricingAgentOODA:
             action, new_price = "MAINTAIN", self.current_price
         return action, new_price
 
-    def act(self, action, new_price):
-        self.current_price = new_price
-        logger.success(f"PRECIO: {action} | ${self.current_price:.2f} | Motivo: {self.state}")
+    def shadow_decide(self, current_stock):
+        """Lógica experimental (Shadow Mode)"""
+        # Si el stock es alto, intenta una penetración de mercado agresiva
+        if current_stock > 40:
+            shadow_price = self.cost_base * 1.15 # Margen pequeño
+        else:
+            shadow_price = self.cost_base * 1.50 # Margen alto
+        return shadow_price
